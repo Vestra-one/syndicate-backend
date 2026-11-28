@@ -617,6 +617,22 @@ async fn take(ctx: &Ctx, bot: &Player, onchain: u64, refund: bool) {
 /// One bot hosts the always-open table and pays for every table it opens, so it runs dry
 /// long before the others — and one dry bot used to stop every table. Before that
 /// happens, the best-funded bot shares half the difference with the poorest.
+/// Optional wallet (HOUSE_FUNDER_KEYPAIR, a keypair file) that keeps the bots in fee money.
+fn funder() -> Option<&'static Keypair> {
+    static F: std::sync::OnceLock<Option<Keypair>> = std::sync::OnceLock::new();
+    F.get_or_init(|| {
+        let path = std::env::var("HOUSE_FUNDER_KEYPAIR").ok().filter(|s| !s.is_empty())?;
+        match read_keypair_file(&path) {
+            Ok(kp) => Some(kp),
+            Err(e) => {
+                println!("house: HOUSE_FUNDER_KEYPAIR {path} could not be read: {e}");
+                None
+            }
+        }
+    })
+    .as_ref()
+}
+
 async fn level_sol(ctx: &Ctx, bots: &[Player]) {
     let mut bal = Vec::with_capacity(bots.len());
     for bot in bots {
@@ -624,8 +640,32 @@ async fn level_sol(ctx: &Ctx, bots: &[Player]) {
     }
     let Some((poor, &low)) = bal.iter().enumerate().min_by_key(|(_, b)| **b) else { return };
     let Some((rich, &high)) = bal.iter().enumerate().max_by_key(|(_, b)| **b) else { return };
-    // The whole crew is running low: on a test network, ask its faucet. (A mainnet RPC has
-    // no faucet and simply refuses; the request is skipped there by its URL.)
+    // The whole crew is running low. If the operator gave the bots a funding wallet, it tops
+    // up every bot that is short: the public devnet faucet has been closed to RPC requests,
+    // so asking it is no longer a way to stay alive.
+    if high < 150_000_000 {
+        if let Some(funder) = funder() {
+            let have = ctx.rpc.get_balance(&funder.pubkey()).await.unwrap_or(0);
+            for (i, bot) in bots.iter().enumerate() {
+                if bal[i] >= 150_000_000 {
+                    continue;
+                }
+                if have < 600_000_000 {
+                    println!("house: the funding wallet {} is nearly empty ({have} lamports) — top it up", funder.pubkey());
+                    break;
+                }
+                #[allow(deprecated)]
+                let ix = solana_sdk::system_instruction::transfer(&funder.pubkey(), &bot.pubkey(), 300_000_000);
+                match try_send_tx(ctx, funder, vec![ix]).await {
+                    Ok(_) => println!("house: funding wallet sent 0.3 SOL to {}", bot.name),
+                    Err(e) => println!("house: funding wallet could not top up {}: {e}", bot.name),
+                }
+            }
+            return;
+        }
+    }
+    // No funding wallet: on a test network, ask its faucet. (A mainnet RPC has no faucet and
+    // simply refuses; the request is skipped there by its URL.)
     if high < 150_000_000 {
         let url = ctx.rpc.url();
         if url.contains("devnet") || url.contains("testnet") || url.contains("127.0.0.1") || url.contains("localhost") {

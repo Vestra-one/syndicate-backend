@@ -215,12 +215,15 @@ services:
       STREET_SEC: ${HOUSE_STREET_SEC:-20}
       ROUND_COUNT: ${HOUSE_ROUND_COUNT:-3}
       OBSERVATION_SEC: ${HOUSE_OBSERVATION_SEC:-6}
-      HOUSE_FILL_SEC: ${HOUSE_FILL_SEC:-600}
+      HOUSE_FILL_SEC: ${HOUSE_FILL_SEC:-1800}
       HOUSE_HUMAN_SEATS: ${HOUSE_HUMAN_SEATS:-1}
       HOUSE_PLAY_WITHOUT_HUMANS: ${HOUSE_PLAY_WITHOUT_HUMANS:-true}
-      HOUSE_EVENT_EVERY_SEC: ${HOUSE_EVENT_EVERY_SEC:-600}
+      HOUSE_EVENT_EVERY_SEC: ${HOUSE_EVENT_EVERY_SEC:-1800}
+      # Wallet that tops the bots up with fee SOL when they run low (the devnet RPC faucet is closed).
+      HOUSE_FUNDER_KEYPAIR: ${HOUSE_FUNDER_KEYPAIR:-/run/secrets/operator-keypair.json}
     volumes:
       - ./secrets/house-bots:/run/house-bots:ro
+      - ./secrets/operator-keypair.json:/run/secrets/operator-keypair.json:ro
     deploy:
       resources:
         limits:
