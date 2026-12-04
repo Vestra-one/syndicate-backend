@@ -582,6 +582,18 @@ impl Actor {
         payload: Value,
         idempotency_suffix: Option<String>,
     ) -> Result<(), ApiError> {
+        self.enqueue_job_at(kind, payload, idempotency_suffix, None)
+            .await
+    }
+
+    /// `enqueue_job` with a `not_before`: the worker leaves the job alone until then.
+    async fn enqueue_job_at(
+        &self,
+        kind: &str,
+        payload: Value,
+        idempotency_suffix: Option<String>,
+        not_before: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<(), ApiError> {
         let key = match idempotency_suffix {
             Some(suffix) => format!("{}:{kind}:{suffix}", self.id),
             None => format!("{}:{kind}", self.id),
@@ -595,7 +607,7 @@ impl Actor {
                     &kind,
                     &key,
                     &payload,
-                    &Option::<chrono::DateTime<chrono::Utc>>::None,
+                    &not_before,
                 ],
             )
             .await?;
@@ -715,15 +727,45 @@ impl Actor {
         // begin_live. Idempotent: the snapshot has a UNIQUE(match_id, kind) and the job
         // an idempotency key.
         if let Err(e) = self.seal_close().await {
-            warn!(match_id = %self.id, "seal close failed (retrying next tick): {e}");
-            // Backstop: the sweeper pokes us again; the chain-side begin_live window is
-            // the hard bound (past it, void_before_start refunds everyone).
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            return;
+            let window_closed = self.row.seal_deadline_ts.is_some_and(|d| {
+                chrono::Utc::now()
+                    > d + chrono::Duration::seconds(self.row.begin_live_window_sec as i64)
+            });
+            if !window_closed {
+                warn!(match_id = %self.id, "seal close failed (retrying next tick): {e}");
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                return;
+            }
+            // The chain refuses begin_live after its window, so this hand can never deal.
+            // Retrying forever only spins; schedule the refund void and stop.
+            warn!(match_id = %self.id,
+                  "seal close failed after the begin_live window closed; voiding the table instead: {e}");
+            if let Err(e) = self.schedule_sealing_backstop().await {
+                warn!(match_id = %self.id, "scheduling the refund void failed (retrying next tick): {e}");
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                return;
+            }
         }
         // Move local status forward so the deadline loop stops re-firing; the authoritative
         // 'live' flip arrives with ChainEvent::LiveBegan.
         self.row.status = "sealing_closed".into();
+    }
+
+    /// Book the permissionless `void_before_start` that refunds a locked table which never
+    /// went live. Idempotent; scheduled for `sealing_backstop_at`, so it cannot fire while
+    /// begin_live could still succeed.
+    async fn schedule_sealing_backstop(&self) -> Result<(), ApiError> {
+        let Some(deadline) = self.row.seal_deadline_ts else {
+            return Ok(());
+        };
+        let at = sealing_backstop_at(deadline, self.row.begin_live_window_sec);
+        self.enqueue_job_at(
+            "void_before_start",
+            json!({}),
+            Some("sealing_backstop".into()),
+            Some(at),
+        )
+        .await
     }
 
     async fn seal_close(&mut self) -> Result<(), ApiError> {
@@ -781,6 +823,10 @@ impl Actor {
         let players: Vec<Value> = seats.iter().map(|s| json!(s.wallet)).collect();
         self.enqueue_job("begin_live", json!({ "players": players }), None)
             .await?;
+        // If begin_live never lands (RPC trouble past its short window), nothing else
+        // would ever end this table: the refund void is booked now, for after the last
+        // moment the hand could still go live. The worker skips it once the match is Live.
+        self.schedule_sealing_backstop().await?;
         self.broadcast(json!({
             "v": 1, "t": "seal_status", "server_time_ms": now_ms(),
             "match_id": self.id, "closed": true,
@@ -1299,9 +1345,36 @@ fn turn_deadline_ms(turn_started_ms: u64, street_start_ms: u64, action_timeout_m
         .saturating_add(action_timeout_ms)
 }
 
+/// Program `SEAL_VOID_GRACE_SEC`: `void_before_start` on a Sealing match is refused before
+/// `seal_deadline + 60s`.
+const SEAL_VOID_GRACE_SEC: u64 = 60;
+/// Slack past the later of the two chain bounds, for clock skew between us and the cluster.
+const SEALING_BACKSTOP_MARGIN_SEC: u64 = 15;
+
+/// When the refund void for a locked-but-never-live table may run: after the chain stops
+/// accepting begin_live (`seal_deadline + begin_live_window`) AND starts accepting
+/// `void_before_start` (`seal_deadline + SEAL_VOID_GRACE_SEC`), plus a margin. At that
+/// point the hand can no longer deal, so the void can only refund a dead table.
+fn sealing_backstop_at(
+    seal_deadline: chrono::DateTime<chrono::Utc>,
+    begin_live_window_sec: u64,
+) -> chrono::DateTime<chrono::Utc> {
+    let wait = begin_live_window_sec.max(SEAL_VOID_GRACE_SEC) + SEALING_BACKSTOP_MARGIN_SEC;
+    seal_deadline + chrono::Duration::seconds(wait as i64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sealing_backstop_waits_for_both_chain_bounds() {
+        let d = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        // Short begin_live window (house tables use 12 s): the void grace is the later bound.
+        assert_eq!(sealing_backstop_at(d, 12), d + chrono::Duration::seconds(60 + 15));
+        // A begin_live window longer than the grace: never void while begin_live could land.
+        assert_eq!(sealing_backstop_at(d, 300), d + chrono::Duration::seconds(300 + 15));
+    }
 
     #[test]
     fn only_the_seat_owner_may_act_for_a_seat() {
