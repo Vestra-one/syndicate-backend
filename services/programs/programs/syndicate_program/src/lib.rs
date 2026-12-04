@@ -20,7 +20,7 @@
 //! dealer button derives on-chain from the recorded seal commitments.
 
 use anchor_lang::prelude::*;
-use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer};
+use anchor_spl::token::{self, CloseAccount, Mint, Token, TokenAccount, Transfer};
 use solana_keccak_hasher as keccak;
 
 pub mod action_handlers;
@@ -67,6 +67,10 @@ pub const DEFAULT_BEGIN_LIVE_WINDOW_SEC: u64 = 30;
 /// Hard cap on seat candidates per match (anti-spam bound on lock-time scan work; each
 /// candidate escrows the full buy-in + entry fee, so spam is capital-expensive anyway).
 pub const MAX_CANDIDATES: u8 = 32;
+
+/// Matches created before seat tracking close only this long after they ended, so any
+/// seat that could still be collected has had ample time.
+pub const LEGACY_CLOSE_GRACE_SEC: u64 = 7 * 24 * 60 * 60;
 
 /// Hard cap on the sealing window (keeps `latest_match_end` — and thus the timelock
 /// target window — from drifting arbitrarily far).
@@ -258,6 +262,7 @@ pub mod syndicate_program {
             .checked_add(amount)
             .ok_or(SyndicateError::Overflow)?;
         m.candidate_count += 1;
+        m.seats_open = m.seats_open.checked_add(1).ok_or(SyndicateError::Overflow)?;
         Ok(())
     }
 
@@ -319,6 +324,7 @@ pub mod syndicate_program {
             .checked_add(amount)
             .ok_or(SyndicateError::Overflow)?;
         m.candidate_count += 1;
+        m.seats_open = m.seats_open.checked_add(1).ok_or(SyndicateError::Overflow)?;
         Ok(())
     }
 
@@ -704,6 +710,8 @@ pub mod syndicate_program {
                 &ctx.accounts.token_program,
             )?;
         }
+        let m = &mut ctx.accounts.match_account;
+        m.seats_open = m.seats_open.saturating_sub(1);
         Ok(())
     }
 
@@ -809,6 +817,88 @@ pub mod syndicate_program {
                 &ctx.accounts.token_program,
             )?;
         }
+        let m = &mut ctx.accounts.match_account;
+        m.seats_open = m.seats_open.saturating_sub(1);
+        Ok(())
+    }
+
+    /// Close a settled seat that is owed nothing (a confirmed seat whose payout is zero)
+    /// and return its rent to the player. Permissionless: no funds move except the
+    /// player's own rent back to the player, so anyone may tidy up after a hand.
+    pub fn close_seat(ctx: Context<CloseSeat>) -> Result<()> {
+        let m = &mut ctx.accounts.match_account;
+        require!(m.status == MatchStatus::Settled, SyndicateError::BadStatus);
+        let seat = &mut ctx.accounts.seat;
+        require!(!seat.claimed, SyndicateError::AlreadyClaimed);
+        require!(
+            seat.confirmed && seat.payout == 0,
+            SyndicateError::SeatStillOwed
+        );
+        seat.claimed = true;
+        m.seats_open = m.seats_open.saturating_sub(1);
+        Ok(())
+    }
+
+    /// Close a finished match and its vault, returning their rent to the creator who
+    /// paid it. Permissionless, and safe to be: it runs only once every seat has been
+    /// collected and closed, any uncollected protocol fees go to the treasury admin's
+    /// token account in the same instruction, and the vault must then be empty.
+    ///
+    /// Matches created before seat tracking (`seats_tracked == false`) have no seat
+    /// count to rely on, so they close only `LEGACY_CLOSE_GRACE_SEC` after they ended,
+    /// and still only with an empty vault.
+    pub fn close_match(ctx: Context<CloseMatch>) -> Result<()> {
+        let m = &mut ctx.accounts.match_account;
+        require!(
+            matches!(m.status, MatchStatus::Settled | MatchStatus::Void),
+            SyndicateError::MatchNotFinished
+        );
+        if m.seats_tracked {
+            require!(m.seats_open == 0, SyndicateError::SeatsStillOpen);
+        } else {
+            let now = Clock::get()?.unix_timestamp as u64;
+            let ended = m.scheduled_end_ts.max(m.fill_deadline_ts);
+            let gate = ended
+                .checked_add(LEGACY_CLOSE_GRACE_SEC)
+                .ok_or(SyndicateError::Overflow)?;
+            require!(now >= gate, SyndicateError::LegacyCloseGraceNotElapsed);
+        }
+
+        // Fees the treasury has not collected yet leave with the close.
+        if m.status == MatchStatus::Settled && !m.fees_withdrawn {
+            let fees = m.total_fees;
+            m.fees_withdrawn = true;
+            if fees > 0 {
+                transfer_from_vault(
+                    fees,
+                    &ctx.accounts.vault,
+                    &ctx.accounts.treasury_token,
+                    &ctx.accounts.match_account,
+                    &ctx.accounts.token_program,
+                )?;
+            }
+        }
+        ctx.accounts.vault.reload()?;
+        require!(
+            ctx.accounts.vault.amount == 0,
+            SyndicateError::VaultNotEmpty
+        );
+
+        let match_id = ctx.accounts.match_account.match_id.to_le_bytes();
+        let seeds: &[&[u8]] = &[
+            b"match",
+            match_id.as_ref(),
+            &[ctx.accounts.match_account.bump],
+        ];
+        token::close_account(CpiContext::new_with_signer(
+            ctx.accounts.token_program.to_account_info(),
+            CloseAccount {
+                account: ctx.accounts.vault.to_account_info(),
+                destination: ctx.accounts.creator.to_account_info(),
+                authority: ctx.accounts.match_account.to_account_info(),
+            },
+            &[seeds],
+        ))?;
         Ok(())
     }
 
@@ -949,6 +1039,8 @@ fn populate_match_account(
     m.min_players = params.min_players;
     m.max_players = params.max_players;
     m.candidate_count = 0;
+    m.seats_open = 0;
+    m.seats_tracked = true;
     m.confirmed_count = 0;
     m.sealed_count = 0;
     m.total_deposited = 0;
@@ -963,7 +1055,7 @@ fn populate_match_account(
     m.bump = bump;
     m.fees_withdrawn = false;
     m.void_kind = state::VoidKind::None;
-    m.reserved = [0u8; 32];
+    m.reserved = [0u8; 30];
 }
 
 /// Initialize a fresh `SeatAccount` as an unconfirmed CANDIDATE (shared by `deposit` and
@@ -1292,6 +1384,41 @@ pub struct Claim<'info> {
     pub vault: Account<'info, TokenAccount>,
     #[account(mut, constraint = player_token.mint == match_account.mint)]
     pub player_token: Account<'info, TokenAccount>,
+    pub token_program: Program<'info, Token>,
+}
+
+/// Permissionless tidy-up of a seat that is owed nothing. Rent goes to the seat's player.
+#[derive(Accounts)]
+pub struct CloseSeat<'info> {
+    #[account(mut, seeds = [b"match", match_account.match_id.to_le_bytes().as_ref()], bump = match_account.bump)]
+    pub match_account: Account<'info, MatchAccount>,
+    #[account(mut, has_one = player,
+        seeds = [b"seat", match_account.key().as_ref(), player.key().as_ref()], bump = seat.bump,
+        close = player)]
+    pub seat: Account<'info, SeatAccount>,
+    /// CHECK: rent destination only; bound to the seat by `has_one` and the seat seeds.
+    #[account(mut)]
+    pub player: UncheckedAccount<'info>,
+}
+
+/// Permissionless close of a finished match. Rent goes to the creator; any uncollected
+/// fees go to a token account owned by the treasury admin.
+#[derive(Accounts)]
+pub struct CloseMatch<'info> {
+    #[account(seeds = [b"protocol"], bump = protocol_state.bump)]
+    pub protocol_state: Box<Account<'info, ProtocolState>>,
+    #[account(mut, seeds = [b"match", match_account.match_id.to_le_bytes().as_ref()], bump = match_account.bump,
+        close = creator)]
+    pub match_account: Box<Account<'info, MatchAccount>>,
+    #[account(mut, address = match_account.vault)]
+    pub vault: Box<Account<'info, TokenAccount>>,
+    /// CHECK: rent destination only; must be the match creator recorded at create.
+    #[account(mut, address = match_account.authority)]
+    pub creator: UncheckedAccount<'info>,
+    #[account(mut,
+        constraint = treasury_token.mint == match_account.mint,
+        constraint = treasury_token.owner == protocol_state.treasury_admin @ SyndicateError::Unauthorized)]
+    pub treasury_token: Box<Account<'info, TokenAccount>>,
     pub token_program: Program<'info, Token>,
 }
 

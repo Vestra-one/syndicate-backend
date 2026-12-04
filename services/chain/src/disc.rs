@@ -43,6 +43,8 @@ mod tests {
             "void_before_start",
             "void_live_after_deadline",
             "withdraw_fees",
+            "close_seat",
+            "close_match",
         ];
         for name in cases {
             let d = instruction(name);

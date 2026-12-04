@@ -11,7 +11,10 @@ use solana_sdk::signature::Signature;
 use solana_transaction_status::option_serializer::OptionSerializer;
 use solana_transaction_status::{EncodedTransaction, UiTransactionEncoding};
 
-use crate::accounts::{decode_seat, SeatAccountData, SEAT_ACCOUNT_SPACE};
+use crate::accounts::{
+    decode_match, decode_seat, MatchAccountData, SeatAccountData, MATCH_ACCOUNT_SPACE,
+    SEAT_ACCOUNT_SPACE,
+};
 use crate::params::{CreateParams, CREATE_PARAMS_LEN};
 use crate::{disc, pda};
 
@@ -250,6 +253,39 @@ pub async fn verify_create_tx(
         });
     }
     Err(VerifyError::WrongInstruction)
+}
+
+/// Enumerate every match account created by `creator` via getProgramAccounts (memcmp on
+/// the `authority` field right after the 8-byte discriminator + dataSize filter). Used to
+/// find finished matches whose rent can be reclaimed with `close_match`.
+pub async fn enumerate_matches_by_creator(
+    rpc: &RpcClient,
+    program_id: &Pubkey,
+    creator: &Pubkey,
+) -> Result<Vec<(Pubkey, MatchAccountData)>, VerifyError> {
+    let config = RpcProgramAccountsConfig {
+        filters: Some(vec![
+            RpcFilterType::DataSize(MATCH_ACCOUNT_SPACE),
+            RpcFilterType::Memcmp(Memcmp::new(
+                8,
+                MemcmpEncodedBytes::Bytes(creator.as_ref().to_vec()),
+            )),
+        ]),
+        account_config: solana_client::rpc_config::RpcAccountInfoConfig {
+            encoding: Some(solana_account_decoder::UiAccountEncoding::Base64),
+            commitment: Some(verify_commitment()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let accounts = rpc
+        .get_program_accounts_with_config(program_id, config)
+        .await
+        .map_err(|e| VerifyError::Rpc(e.to_string()))?;
+    Ok(accounts
+        .into_iter()
+        .filter_map(|(key, acc)| decode_match(&acc.data).ok().map(|m| (key, m)))
+        .collect())
 }
 
 /// Enumerate every seat account of a match via getProgramAccounts (memcmp on the

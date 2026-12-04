@@ -62,4 +62,14 @@ pub enum SyndicateError {
     CandidateLimitReached,
     #[msg("Room commitment is required for private rooms and must be zero for public rooms.")]
     InvalidRoomCommitment,
+    #[msg("Match is not finished; only settled or voided matches can be closed.")]
+    MatchNotFinished,
+    #[msg("Seat accounts are still open for this match.")]
+    SeatsStillOpen,
+    #[msg("Vault still holds funds owed to players.")]
+    VaultNotEmpty,
+    #[msg("Seat is still owed a payout or refund; the player must collect it.")]
+    SeatStillOwed,
+    #[msg("Match predates seat tracking; it can be closed only after the legacy grace period.")]
+    LegacyCloseGraceNotElapsed,
 }

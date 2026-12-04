@@ -101,7 +101,11 @@ pub struct MatchAccountData {
     pub bump: u8,
     pub fees_withdrawn: bool,
     pub void_kind: u8,
-    pub reserved: [u8; 32],
+    /// Seat accounts still open (see the program's `close_match`).
+    pub seats_open: u8,
+    /// False for matches created before seat tracking.
+    pub seats_tracked: bool,
+    pub reserved: [u8; 30],
 }
 
 #[derive(BorshSerialize, BorshDeserialize, Clone, Debug)]

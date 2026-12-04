@@ -54,12 +54,35 @@ result are published after the reveal so that ranking can be checked by anyone.
 Live on devnet with test chips only. Desktop gets a 3D table; phones and slower machines get
 a flat one. House bots are labelled as bots. Not audited; not for real funds.
 
+## Project history, and what was built in hackathon week
+
+The design and an early prototype date from mid-2026. In November 2026 it was rebuilt into
+the working game above for the Solana Perps and Prediction Markets hackathon: on-chain
+escrow and settlement, timelock-sealed calls, house tables, guest play, the devnet
+deployment. The commit history shows all of it.
+
+Added during the hackathon itself (1–8 December 2026):
+
+- **Rent reclaim (`close_match`, `close_seat`).** A finished table used to leave its match
+  account and vault on chain for good, so every table cost its creator about 0.006 SOL that
+  never came back. `close_match` returns that rent to the creator. It is permissionless and
+  cannot strand funds: it runs only when every seat has been collected and the vault is
+  empty, and any uncollected protocol fees go to the treasury in the same instruction.
+  `close_seat` lets anyone tidy a settled seat that is owed nothing; a seat that is owed a
+  payout or refund can only be closed by its player collecting it. Covered by
+  `services/programs/litesvm-tests/tests/close_match.rs`.
+- **House bots close their own finished tables**, so keeping the lobby open no longer
+  drains their SOL.
+- **Reveal panel.** The wait between the last bet and the result was one static line. It
+  now shows the countdown to the settlement price, how far your call is from the market,
+  and which step of the reveal is running.
+
 ## Layout
 
 | Path | What |
 |---|---|
 | `apps/web` | The game client (Vite + React + Three.js) |
-| `services/programs` | Solana program (Anchor): custody, seating, seals, settlement, voids |
+| `services/programs` | Solana program (Anchor): custody, seating, seals, settlement, voids, rent reclaim |
 | `services/game-server` | REST + WebSocket API, lobby, match actors, betting engine |
 | `services/chain-worker` | Signs lock / begin-live / settle / void, runs settlement |
 | `services/signed-price-server` | Signed price feed (Go) |

@@ -921,6 +921,44 @@ impl MatchHarness {
         send(&mut self.svm, &admin, vec![ix], &[])
     }
 
+    /// Permissionless tidy-up of a settled seat that is owed nothing. Sent by `admin`,
+    /// who is neither the seat's player nor a party to it.
+    pub fn close_seat(&mut self, seat: usize) -> Result<(), String> {
+        let player = self.players[seat].pubkey();
+        let (seat_key, _) = seat_pda(&self.match_key, &player);
+        let ix = Instruction {
+            program_id: PROGRAM_ID,
+            accounts: vec![
+                AccountMeta::new(self.match_key, false),
+                AccountMeta::new(seat_key, false),
+                AccountMeta::new(player, false),
+            ],
+            data: anchor_discriminator("close_seat").to_vec(),
+        };
+        let admin = self.admin.insecure_clone();
+        send(&mut self.svm, &admin, vec![ix], &[])
+    }
+
+    /// Permissionless close of a finished match; rent goes to `creator`.
+    pub fn close_match(&mut self, creator: &Pubkey, treasury_token: &Pubkey) -> Result<(), String> {
+        let (protocol, _) = protocol_pda();
+        let (vault, _) = vault_pda(&self.match_key);
+        let ix = Instruction {
+            program_id: PROGRAM_ID,
+            accounts: vec![
+                AccountMeta::new_readonly(protocol, false),
+                AccountMeta::new(self.match_key, false),
+                AccountMeta::new(vault, false),
+                AccountMeta::new(*creator, false),
+                AccountMeta::new(*treasury_token, false),
+                AccountMeta::new_readonly(TOKEN_PROGRAM_ID, false),
+            ],
+            data: anchor_discriminator("close_match").to_vec(),
+        };
+        let admin = self.admin.insecure_clone();
+        send(&mut self.svm, &admin, vec![ix], &[])
+    }
+
     /// Create + fund a fresh treasury token account owned by `admin` (for withdraw_fees).
     pub fn new_treasury_token(&mut self) -> Pubkey {
         let token = Keypair::new();

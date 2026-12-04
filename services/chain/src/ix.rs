@@ -338,6 +338,46 @@ pub fn refund(
     claim_like("refund", program_id, player, match_key, vault, player_token)
 }
 
+/// Permissionless tidy-up of a settled seat that is owed nothing; its rent returns to
+/// `player`, who need not sign.
+pub fn close_seat(program_id: &Pubkey, match_key: &Pubkey, player: &Pubkey) -> Instruction {
+    let (seat, _) = pda::seat(program_id, match_key, player);
+    Instruction {
+        program_id: *program_id,
+        accounts: vec![
+            AccountMeta::new(*match_key, false),
+            AccountMeta::new(seat, false),
+            AccountMeta::new(*player, false),
+        ],
+        data: data_empty("close_seat"),
+    }
+}
+
+/// Permissionless close of a finished match and its vault. Rent returns to `creator` (the
+/// match's recorded authority); any uncollected fees go to `treasury_token`, which must be
+/// owned by the protocol's treasury admin.
+pub fn close_match(
+    program_id: &Pubkey,
+    match_key: &Pubkey,
+    creator: &Pubkey,
+    treasury_token: &Pubkey,
+) -> Instruction {
+    let (protocol, _) = pda::protocol(program_id);
+    let (vault, _) = pda::vault(program_id, match_key);
+    Instruction {
+        program_id: *program_id,
+        accounts: vec![
+            AccountMeta::new_readonly(protocol, false),
+            AccountMeta::new(*match_key, false),
+            AccountMeta::new(vault, false),
+            AccountMeta::new(*creator, false),
+            AccountMeta::new(*treasury_token, false),
+            AccountMeta::new_readonly(TOKEN_PROGRAM_ID, false),
+        ],
+        data: data_empty("close_match"),
+    }
+}
+
 pub fn void(program_id: &Pubkey, authority: &Pubkey, match_key: &Pubkey) -> Instruction {
     let (protocol, _) = pda::protocol(program_id);
     Instruction {

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useGameStore } from '@/store/gameStore'
 import { heldMove } from '@/lib/edge'
 import { useNow } from '@/lib/useNow'
-import { formatChips, formatCountdown } from '@/lib/format'
+import { formatChips, formatCountdown, formatPrice } from '@/lib/format'
 import { seatAlias } from '@/lib/seats'
 import type { BettingAction } from '@/lib/protocol'
 import { TimerRing } from './TimerRing'
@@ -69,12 +69,64 @@ export function BettingPanel() {
     }
     return yourTurn ? <ActionPanel /> : <WaitingPanel armed={armed} setArmed={setArmed} />
   }
+  if (phase === 'SETTLEMENT_WINDOW' || phase === 'DECRYPT') return <RevealPanel opening={phase === 'DECRYPT'} />
   return (
     <div className="betpanel panel">
       <div className="panel-title">Table</div>
       <div className="betpanel-locked eyebrow">
         {phaseHint(phase) || (terms ? 'waiting for the table…' : 'connecting…')}
       </div>
+    </div>
+  )
+}
+
+/**
+ * Betting is over and the result is not in yet. This used to be one static line for the
+ * best part of a minute, which read as a stalled table. It is the tensest stretch of the
+ * hand, so show what the player is waiting on: the price that will settle it, how far their
+ * own call sits from the market right now, and which step of the reveal is running.
+ */
+function RevealPanel({ opening }: { opening: boolean }) {
+  const now = useNow(500)
+  const terms = useGameStore((s) => s.terms)
+  const schedule = useGameStore((s) => s.streetSchedule)
+  const call = useGameStore((s) => s.yourPrediction)
+  const market = useGameStore((s) => s.priceHistory.at(-1)?.price ?? null)
+  const mine = call != null ? Number(call) / 10 ** (terms?.decimals ?? 2) : null
+  const end = schedule?.length ? schedule[schedule.length - 1].end : null
+  const locked = opening || (end != null && now >= end)
+  const step = opening ? 2 : locked ? 1 : 0
+  const steps = ['price locks', 'sealed calls open', 'pot settles on Solana']
+  return (
+    <div className="betpanel panel">
+      <div className="betpanel-head">
+        <span className="panel-title">Reveal</span>
+        <span className="betpanel-locked eyebrow">
+          {locked || end == null ? (
+            'price locked — opening every sealed call'
+          ) : (
+            <>
+              settlement price locks in <b className="mono">{formatCountdown(Math.max(0, end - now))}</b>
+            </>
+          )}
+        </span>
+      </div>
+      {mine != null && market != null && !locked && (
+        <p className="seal-note eyebrow">
+          Your call <b className="mono">{formatPrice(mine)}</b> · market{' '}
+          <b className="mono">{formatPrice(market)}</b> ·{' '}
+          <b className="mono">{formatPrice(Math.abs(market - mine))}</b> away. Closest call takes the pot.
+        </p>
+      )}
+      <p className="seal-note eyebrow">
+        {steps.map((label, i) => (
+          <span key={label} style={{ opacity: i === step ? 1 : 0.45 }}>
+            {i > 0 && ' → '}
+            {i === step ? <b>{label}</b> : label}
+          </span>
+        ))}
+      </p>
+      <p className="seal-note eyebrow">No one could read a call before this point: not the other seats, not us.</p>
     </div>
   )
 }

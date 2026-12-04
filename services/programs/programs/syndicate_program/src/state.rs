@@ -154,7 +154,13 @@ pub struct MatchAccount {
     pub bump: u8,
     pub fees_withdrawn: bool,
     pub void_kind: VoidKind,
-    pub reserved: [u8; 32],
+    /// Seat accounts still open for this match. Raised on every deposit, lowered when a
+    /// seat closes (claim, refund, close_seat). `close_match` needs it at zero.
+    pub seats_open: u8,
+    /// True for matches created since `seats_open` was introduced. Older matches carry
+    /// zero here and close only after `LEGACY_CLOSE_GRACE_SEC`.
+    pub seats_tracked: bool,
+    pub reserved: [u8; 30],
 }
 
 impl MatchAccount {
@@ -190,7 +196,9 @@ impl MatchAccount {
         + 1                               // bump
         + 1                               // fees_withdrawn
         + 1                               // void_kind
-        + 32; // reserved
+        + 1                               // seats_open
+        + 1                               // seats_tracked
+        + 30; // reserved
 }
 
 /// One player's seat in a match. A deposit creates the seat as an unconfirmed CANDIDATE;

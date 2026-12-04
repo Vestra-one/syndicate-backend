@@ -123,7 +123,9 @@ pub struct MatchAccountData {
     pub bump: u8,
     pub fees_withdrawn: bool,
     pub void_kind: u8,
-    pub reserved: [u8; 32],
+    pub seats_open: u8,
+    pub seats_tracked: bool,
+    pub reserved: [u8; 30],
 }
 
 /// Borsh mirror of the on-chain v2 `SeatAccount` (state.rs) for decoding seat data.

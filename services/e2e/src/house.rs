@@ -28,6 +28,10 @@
 //!   HOUSE_EVENT_EVERY_SEC       a scheduled table deals on every such wall-clock mark
 //!                               (default 600 = :00, :10, :20…; 0 = none)
 //!   HOUSE_EVENT_HANDLE          handle of the bot hosting them (default Main_Event)
+//!   HOUSE_RECLAIM_RENT          true (default): close the bots' finished tables on chain and
+//!                               take back the rent they paid to open them
+//!   HOUSE_CLOSE_AFTER_SEC       how long a finished table is left alone before it is closed
+//!                               (default 600)
 //!   PRICE_URL                   signed-price-server base URL; without it bots ride spot
 
 use std::collections::{HashMap, HashSet};
@@ -277,6 +281,9 @@ async fn recover(
     let bots = login(&ctx, &keys).await;
     for (bot, handle) in bots.iter().zip(&house.handles) {
         set_handle(&ctx, bot, handle).await;
+    }
+    if env("HOUSE_RECLAIM_RENT", "true") != "false" {
+        tokio::spawn(reclaim_loop(ctx.clone(), keys.clone()));
     }
     // The claimables list keeps every payout ever owed, collected or not, so the sweep is one
     // transaction attempt per past table and takes longer with every hand played. It only
@@ -1238,4 +1245,158 @@ const STYLES: [(f64, f64); 3] = [(0.75, 0.85), (1.5, 1.0), (0.7, 1.35)];
         }
     }
     tokio::time::sleep(Duration::from_millis(400)).await;
+}
+
+// ---------------------------------------------------------------------------------------
+// Rent reclaim
+// ---------------------------------------------------------------------------------------
+
+/// How often the bots look for finished tables of theirs to close.
+const RECLAIM_EVERY_SEC: u64 = 900; // default; HOUSE_RECLAIM_EVERY_SEC overrides
+/// Most tables one bot closes per pass, so a long backlog never crowds out play.
+const RECLAIM_PER_PASS: usize = 25;
+/// Matches created before the program tracked open seats close only this long after they
+/// ended (the program enforces the same wait).
+const LEGACY_CLOSE_GRACE_SEC: u64 = 7 * 24 * 60 * 60;
+
+/// Opening a table costs its creator rent for the match account and its vault. Once the
+/// hand is over and everyone has collected, `close_match` gives that rent back. The bots
+/// open most tables, so without this they slowly run out of SOL.
+async fn reclaim_loop(ctx: Arc<Ctx>, keys: Arc<Vec<Keypair>>) {
+    let close_after: u64 = env("HOUSE_CLOSE_AFTER_SEC", "600").parse().unwrap_or(600);
+    let every: u64 = env("HOUSE_RECLAIM_EVERY_SEC", "")
+        .parse()
+        .unwrap_or(RECLAIM_EVERY_SEC)
+        .max(30);
+    loop {
+        for (i, bot) in keys.iter().enumerate() {
+            reclaim(&ctx, NAMES[i], bot, close_after).await;
+        }
+        tokio::time::sleep(Duration::from_secs(every)).await;
+    }
+}
+
+async fn treasury_admin(ctx: &Ctx) -> Option<Pubkey> {
+    let (protocol, _) = pda::protocol(&ctx.program_id);
+    let data = ctx.rpc.get_account_data(&protocol).await.ok()?;
+    syndicate_chain::accounts::decode_protocol(&data)
+        .ok()
+        .map(|p| p.treasury_admin)
+}
+
+/// `create_associated_token_account_idempotent`: a no-op when the account already exists.
+fn create_ata_idempotent(payer: &Pubkey, owner: &Pubkey, mint: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+            .parse()
+            .unwrap(),
+        accounts: vec![
+            AccountMeta::new(*payer, true),
+            AccountMeta::new(ata(mint, owner), false),
+            AccountMeta::new_readonly(*owner, false),
+            AccountMeta::new_readonly(*mint, false),
+            AccountMeta::new_readonly(solana_sdk::system_program::ID, false),
+            AccountMeta::new_readonly(spl_token::ID, false),
+        ],
+        data: vec![1],
+    }
+}
+
+/// Close every finished table this bot created that the program will let go of: all seats
+/// collected (seats owed nothing are tidied here), vault empty apart from fees the close
+/// itself forwards to the treasury. Anything still owed to a player is left untouched.
+async fn reclaim(ctx: &Ctx, name: &str, bot: &Keypair, close_after: u64) {
+    use syndicate_chain::accounts::{STATUS_SETTLED, STATUS_VOID};
+    let me = bot.pubkey();
+    let matches =
+        match syndicate_chain::verify::enumerate_matches_by_creator(&ctx.rpc, &ctx.program_id, &me)
+            .await
+        {
+            Ok(m) => m,
+            Err(e) => {
+                println!("house: {name} rent reclaim skipped: {e:?}");
+                return;
+            }
+        };
+    let Some(treasury_admin) = treasury_admin(ctx).await else {
+        return;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let before = ctx.rpc.get_balance(&me).await.unwrap_or(0);
+    let mut closed = 0usize;
+    for (match_key, m) in matches {
+        if closed >= RECLAIM_PER_PASS {
+            break;
+        }
+        if m.status != STATUS_SETTLED && m.status != STATUS_VOID {
+            continue;
+        }
+        let ended = m.scheduled_end_ts.max(m.fill_deadline_ts);
+        let wait = if m.seats_tracked {
+            close_after
+        } else {
+            LEGACY_CLOSE_GRACE_SEC
+        };
+        if now < ended.saturating_add(wait) {
+            continue;
+        }
+        // The vault may hold only fees the treasury has not collected; the close forwards
+        // those. Anything more is a player's money, so the table stays.
+        let unpaid_fees = if m.status == STATUS_SETTLED && !m.fees_withdrawn {
+            m.total_fees
+        } else {
+            0
+        };
+        let (vault, _) = pda::vault(&ctx.program_id, &match_key);
+        if token_balance(ctx, &vault).await != unpaid_fees {
+            continue;
+        }
+        let mut ixs = vec![create_ata_idempotent(&me, &treasury_admin, &m.mint)];
+        if m.seats_tracked && m.seats_open > 0 {
+            let Ok(seats) =
+                syndicate_chain::verify::enumerate_seats(&ctx.rpc, &ctx.program_id, &match_key)
+                    .await
+            else {
+                continue;
+            };
+            let mut owed = false;
+            for (_, seat) in seats {
+                if seat.claimed {
+                    continue;
+                }
+                if m.status == STATUS_SETTLED && seat.confirmed && seat.payout == 0 {
+                    ixs.push(ix::close_seat(&ctx.program_id, &match_key, &seat.player));
+                } else {
+                    owed = true;
+                }
+            }
+            if owed {
+                continue;
+            }
+        }
+        ixs.push(ix::close_match(
+            &ctx.program_id,
+            &match_key,
+            &m.authority,
+            &ata(&m.mint, &treasury_admin),
+        ));
+        match try_send_tx(ctx, bot, ixs).await {
+            Ok(_) => closed += 1,
+            Err(e) => println!(
+                "house: {name} close #{} skipped: {}",
+                m.match_id,
+                e.chars().take(140).collect::<String>()
+            ),
+        }
+    }
+    if closed > 0 {
+        let after = ctx.rpc.get_balance(&me).await.unwrap_or(before);
+        println!(
+            "house: {name} closed {closed} finished table(s), {:.4} SOL rent back",
+            after.saturating_sub(before) as f64 / 1e9
+        );
+    }
 }
