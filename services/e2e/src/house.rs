@@ -32,6 +32,8 @@
 //!                               take back the rent they paid to open them
 //!   HOUSE_CLOSE_AFTER_SEC       how long a finished table is left alone before it is closed
 //!                               (default 600)
+//!   HOUSE_RECLAIM_LEGACY_EVERY_SEC  how often to scan tables from before seat tracking
+//!                               (default 21600); they close a week after they ended
 //!   PRICE_URL                   signed-price-server base URL; without it bots ride spot
 
 use std::collections::{HashMap, HashSet};
@@ -1268,10 +1270,25 @@ async fn reclaim_loop(ctx: Arc<Ctx>, keys: Arc<Vec<Keypair>>) {
         .parse()
         .unwrap_or(RECLAIM_EVERY_SEC)
         .max(30);
+    // Tables from before seat tracking number in the thousands and each becomes closable
+    // only a week after it ended, so that scan runs a few times a day, not every pass:
+    // on a public RPC a full scan per bot every pass is enough to get rate-limited.
+    let legacy_every: u64 = env("HOUSE_RECLAIM_LEGACY_EVERY_SEC", "21600")
+        .parse()
+        .unwrap_or(21_600)
+        .max(every);
+    let mut since_legacy = legacy_every; // first pass includes the legacy scan
     loop {
+        let legacy = since_legacy >= legacy_every;
         for (i, bot) in keys.iter().enumerate() {
-            reclaim(&ctx, NAMES[i], bot, close_after).await;
+            reclaim(&ctx, NAMES[i], bot, close_after, true).await;
+            if legacy {
+                // Spread the heavy scans out instead of sending three back to back.
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                reclaim(&ctx, NAMES[i], bot, close_after, false).await;
+            }
         }
+        since_legacy = if legacy { 0 } else { since_legacy + every };
         tokio::time::sleep(Duration::from_secs(every)).await;
     }
 }
@@ -1305,12 +1322,23 @@ fn create_ata_idempotent(payer: &Pubkey, owner: &Pubkey, mint: &Pubkey) -> Instr
 /// Close every finished table this bot created that the program will let go of: all seats
 /// collected (seats owed nothing are tidied here), vault empty apart from fees the close
 /// itself forwards to the treasury. Anything still owed to a player is left untouched.
-async fn reclaim(ctx: &Ctx, name: &str, bot: &Keypair, close_after: u64) {
+async fn reclaim(
+    ctx: &Ctx,
+    name: &str,
+    bot: &Keypair,
+    close_after: u64,
+    seats_tracked: bool,
+) {
     use syndicate_chain::accounts::{STATUS_SETTLED, STATUS_VOID};
     let me = bot.pubkey();
     let matches =
-        match syndicate_chain::verify::enumerate_matches_by_creator(&ctx.rpc, &ctx.program_id, &me)
-            .await
+        match syndicate_chain::verify::enumerate_matches_by_creator(
+            &ctx.rpc,
+            &ctx.program_id,
+            &me,
+            seats_tracked,
+        )
+        .await
         {
             Ok(m) => m,
             Err(e) => {

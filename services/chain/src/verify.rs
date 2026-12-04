@@ -258,17 +258,29 @@ pub async fn verify_create_tx(
 /// Enumerate every match account created by `creator` via getProgramAccounts (memcmp on
 /// the `authority` field right after the 8-byte discriminator + dataSize filter). Used to
 /// find finished matches whose rent can be reclaimed with `close_match`.
+///
+/// `seats_tracked` narrows the scan on the server side to matches created since seat
+/// tracking (`true`) or before it (`false`). The tracked set stays small because those
+/// matches are closed soon after they finish; the legacy set is thousands of accounts that
+/// only become closable a week after they ended, so callers should ask for it rarely.
 pub async fn enumerate_matches_by_creator(
     rpc: &RpcClient,
     program_id: &Pubkey,
     creator: &Pubkey,
+    seats_tracked: bool,
 ) -> Result<Vec<(Pubkey, MatchAccountData)>, VerifyError> {
+    // `seats_tracked` is the byte right before the 30 reserved bytes that end the account.
+    let tracked_offset = MATCH_ACCOUNT_SPACE as usize - 30 - 1;
     let config = RpcProgramAccountsConfig {
         filters: Some(vec![
             RpcFilterType::DataSize(MATCH_ACCOUNT_SPACE),
             RpcFilterType::Memcmp(Memcmp::new(
                 8,
                 MemcmpEncodedBytes::Bytes(creator.as_ref().to_vec()),
+            )),
+            RpcFilterType::Memcmp(Memcmp::new(
+                tracked_offset,
+                MemcmpEncodedBytes::Bytes(vec![seats_tracked as u8]),
             )),
         ]),
         account_config: solana_client::rpc_config::RpcAccountInfoConfig {
