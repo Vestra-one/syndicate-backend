@@ -1,0 +1,4 @@
+# litesvm 0.18 and the Agave 4.x crates it runs on need rustc >= 1.97.1. Scoped to this
+# standalone test workspace; the program build (services/programs) is unaffected.
+[toolchain]
+channel = "1.98.1"

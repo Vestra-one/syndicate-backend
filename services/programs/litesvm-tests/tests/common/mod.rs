@@ -19,7 +19,7 @@ use solana_sdk::{
     sysvar,
     transaction::Transaction,
 };
-use spl_token::instruction as token_ix;
+use spl_token_interface::instruction as token_ix;
 use std::path::PathBuf;
 use types::{ProtocolRoles, RegisterPredictionCommitmentArgs};
 // Re-exported for use by the test modules.
@@ -56,7 +56,7 @@ pub use syndicate_engine_core::GENESIS_HEAD;
 // Must match `declare_id!` in the program source (the `.so` is built from it); Anchor rejects a
 // load address that differs (error 4100, DeclaredProgramIdMismatch).
 pub const PROGRAM_ID: Pubkey = pubkey!("EQsNZV4bBqaXFSSDkYKxuu57eBB9s83ouTjC4imDNvTv");
-pub const TOKEN_PROGRAM_ID: Pubkey = spl_token::ID;
+pub const TOKEN_PROGRAM_ID: Pubkey = spl_token_interface::ID;
 pub const ED25519_PROGRAM_ID: Pubkey = pubkey!("Ed25519SigVerify111111111111111111111111111");
 
 pub const NO_ENGINE_SEAT: u8 = u8::MAX;
@@ -79,8 +79,13 @@ pub const PRICE_TOKEN: [u8; 20] = [7u8; 20];
 /// Room code used by private-room fixtures (normalized: uppercase A-Z2-9).
 pub const ROOM_CODE: &str = "KX7Q2M";
 
+/// The built program, or `SYNDICATE_PROGRAM_SO` to run the suite against another build
+/// (for example one compiled for a different SBPF version).
 pub fn program_so_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/deploy/syndicate_program.so")
+    match std::env::var_os("SYNDICATE_PROGRAM_SO") {
+        Some(p) => PathBuf::from(p),
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/deploy/syndicate_program.so"),
+    }
 }
 
 pub fn account_discriminator(name: &str) -> [u8; 8] {
@@ -385,7 +390,7 @@ impl MatchHarness {
 
     fn init_mint(&mut self) {
         let rent = self.svm.minimum_balance_for_rent_exemption(82);
-        let ix1 = solana_sdk::system_instruction::create_account(
+        let ix1 = solana_system_interface::instruction::create_account(
             &self.admin.pubkey(),
             &self.mint.pubkey(),
             rent,
@@ -431,7 +436,7 @@ impl MatchHarness {
             accounts: vec![
                 AccountMeta::new(self.admin.pubkey(), true),
                 AccountMeta::new(protocol, false),
-                AccountMeta::new_readonly(solana_sdk::system_program::ID, false),
+                AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             ],
             data: ix_data("initialize_protocol", &(roles, bounds)),
         };
@@ -507,7 +512,7 @@ impl MatchHarness {
                 AccountMeta::new(match_key, false),
                 AccountMeta::new(vault, false),
                 AccountMeta::new_readonly(TOKEN_PROGRAM_ID, false),
-                AccountMeta::new_readonly(solana_sdk::system_program::ID, false),
+                AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
                 AccountMeta::new_readonly(sysvar::rent::ID, false),
             ],
             data: ix_data("create_match", &params),
@@ -524,7 +529,7 @@ impl MatchHarness {
         let token = Keypair::new();
         self.player_tokens[seat] = token.pubkey();
         let rent = self.svm.minimum_balance_for_rent_exemption(165);
-        let create = solana_sdk::system_instruction::create_account(
+        let create = solana_system_interface::instruction::create_account(
             &player.pubkey(),
             &token.pubkey(),
             rent,
@@ -572,7 +577,7 @@ impl MatchHarness {
                 AccountMeta::new(self.player_tokens[seat], false),
                 AccountMeta::new(vault, false),
                 AccountMeta::new_readonly(TOKEN_PROGRAM_ID, false),
-                AccountMeta::new_readonly(solana_sdk::system_program::ID, false),
+                AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             ],
             data: ix_data("deposit", &join_commitment),
         };
@@ -592,7 +597,7 @@ impl MatchHarness {
         self.svm.airdrop(&player.pubkey(), 10_000_000_000).unwrap();
         let token = Keypair::new();
         let rent = self.svm.minimum_balance_for_rent_exemption(165);
-        let create = solana_sdk::system_instruction::create_account(
+        let create = solana_system_interface::instruction::create_account(
             &player.pubkey(),
             &token.pubkey(),
             rent,
@@ -636,7 +641,7 @@ impl MatchHarness {
                 AccountMeta::new(token.pubkey(), false),
                 AccountMeta::new(vault, false),
                 AccountMeta::new_readonly(TOKEN_PROGRAM_ID, false),
-                AccountMeta::new_readonly(solana_sdk::system_program::ID, false),
+                AccountMeta::new_readonly(solana_sdk_ids::system_program::ID, false),
             ],
             data: ix_data("deposit", &jc),
         };
@@ -964,7 +969,7 @@ impl MatchHarness {
         let token = Keypair::new();
         let rent = self.svm.minimum_balance_for_rent_exemption(165);
         let admin = self.admin.insecure_clone();
-        let create = solana_sdk::system_instruction::create_account(
+        let create = solana_system_interface::instruction::create_account(
             &admin.pubkey(),
             &token.pubkey(),
             rent,
