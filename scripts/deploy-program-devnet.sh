@@ -2,6 +2,8 @@
 # Deploy the v2 syndicate program to devnet, initialize the protocol, and emit the IDL.
 #
 # Prereqs: solana CLI configured for devnet with a funded wallet, anchor 0.32.1,
+# Agave solana CLI >= 4.x for the deploy (older CLIs refuse an sBPFv3 binary before sending it;
+# point SOLANA at it if it is not the default `solana`),
 # services/programs/keys/syndicate_program_v2-keypair.json (the declared program id).
 #
 #   PRICE_SIGNER_ETH=<20-byte hex eth address of the price key> scripts/deploy-program-devnet.sh
@@ -17,12 +19,13 @@ RPC="${SOLANA_RPC_URL:-https://api.devnet.solana.com}"
 PROGRAM_ID="$(solana-keygen pubkey "$PROGRAM_KEYPAIR")"
 echo "program id: $PROGRAM_ID"
 
-# 1. Build the program.
+# 1. Build the program. Devnet accepts only sBPFv3 for deploys and upgrades (SIMD-0500), so
+#    the build targets v3; platform tools v1.53 emit it without source changes.
 cd "$ROOT/services/programs"
-cargo build-sbf --tools-version v1.53 -- -p syndicate-program
+cargo build-sbf --tools-version v1.53 --arch v3 -- -p syndicate-program
 
 # 2. Deploy (upgradeable; upgrade authority = current solana CLI wallet).
-solana program deploy \
+"${SOLANA:-solana}" program deploy \
   --url "$RPC" \
   --program-id "$PROGRAM_KEYPAIR" \
   target/deploy/syndicate_program.so

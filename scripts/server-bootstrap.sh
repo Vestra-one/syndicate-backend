@@ -93,7 +93,7 @@ say "program"
 if deployed; then
   ok "already deployed"
 else
-  (cd services/programs && cargo build-sbf --tools-version v1.53 -- -p syndicate-program 2>&1 | tail -1)
+  (cd services/programs && cargo build-sbf --tools-version v1.53 --arch v3 -- -p syndicate-program 2>&1 | tail -1)
   for attempt in 1 2 3 4; do
     solana program deploy --url "$RPC" --keypair "$OPERATOR" --program-id "$PROGRAM_KEYPAIR" \
       --max-sign-attempts 60 services/programs/target/deploy/syndicate_program.so && break

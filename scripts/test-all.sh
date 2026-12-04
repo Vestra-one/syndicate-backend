@@ -22,7 +22,7 @@ if [ -f services/programs/target/deploy/syndicate_program.so ]; then
   (cd services/programs/litesvm-tests && cargo test)
 else
   echo "skipped: services/programs/target/deploy/syndicate_program.so not built"
-  echo "         run: cd services/programs && cargo build-sbf --tools-version v1.53 -- -p syndicate-program"
+  echo "         run: cd services/programs && cargo build-sbf --tools-version v1.53 --arch v3 -- -p syndicate-program"
 fi
 
 echo "all green"

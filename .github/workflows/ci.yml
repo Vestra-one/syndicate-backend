@@ -33,9 +33,9 @@ jobs:
         run: |
           sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)"
           echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
-      - name: Build program (platform tools v1.53)
+      - name: Build program (platform tools v1.53, sBPFv3)
         working-directory: services/programs
-        run: cargo build-sbf --tools-version v1.53 -- -p syndicate-program
+        run: cargo build-sbf --tools-version v1.53 --arch v3 -- -p syndicate-program
       - name: litesvm suite (lifecycle, funds-exit matrix, chain parity)
         working-directory: services/programs/litesvm-tests
         run: cargo test

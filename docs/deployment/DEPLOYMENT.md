@@ -57,7 +57,8 @@ Every step is skipped when already done, so the same command ships new code late
 
 - VPS: **4 vCPU / 8 GB RAM / 160 GB NVMe** (handles 1000 concurrent users with ~5× headroom; 2 vCPU/4 GB is fine for devnet). Ubuntu 22.04+.
 - DNS: `api.<domain>` and `price.<domain>` A-records to the VPS.
-- Local (deploy) machine: Solana CLI ≥ 2.x, Anchor **0.32.1**, Rust stable, the platform-tools **v1.53** for `cargo build-sbf`.
+- Local (deploy) machine: Anchor **0.32.1**, Rust stable, the platform-tools **v1.53** for `cargo build-sbf`, and an Agave Solana CLI **≥ 4.x** for `solana program deploy` (older CLIs refuse an sBPFv3 binary before sending it).
+- The program is built for **sBPFv3**: `cargo build-sbf --tools-version v1.53 --arch v3 -- -p syndicate-program`. Devnet accepts only sBPFv3 for deploys and upgrades (SIMD-0500, active since slot 528,768,000); a v0 or v2 build is rejected with "sbpf_version … not enabled". Programs already deployed as v0 keep running, but every upgrade must be v3.
 - Funded devnet wallet for the program deploy + operator.
 
 ## 3. VPS bootstrap

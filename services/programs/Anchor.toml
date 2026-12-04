@@ -23,4 +23,4 @@ cluster = "devnet"
 wallet = "~/.config/solana/id.json"
 
 [scripts]
-test = "cargo build-sbf && cargo test --manifest-path litesvm-tests/Cargo.toml -- --nocapture"
+test = "cargo build-sbf --tools-version v1.53 --arch v3 && cargo test --manifest-path litesvm-tests/Cargo.toml -- --nocapture"

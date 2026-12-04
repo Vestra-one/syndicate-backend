@@ -15,7 +15,7 @@
 #
 # State (ledger, logs, keys, pids, env) lives in $LOCALNET_DIR (default: .localnet/).
 #
-# Prereqs: solana CLI ≥ 2.x (solana-test-validator, spl-token), cargo, node ≥ 20, psql,
+# Prereqs: solana CLI ≥ 4.x (solana-test-validator must load the sBPFv3 program), spl-token, cargo, node ≥ 20, psql,
 # and a Postgres superuser connection. PG_SUPER_URL picks one explicitly; otherwise a local
 # server on :5432 is tried as `postgres` and as the current OS user (Homebrew's default),
 # and failing that a throwaway `postgres:16` Docker container is started on :55432.
@@ -73,7 +73,7 @@ wait_http() { # url, grep-pattern, label
 # ---- 1. program ------------------------------------------------------------------------
 say "program"
 if [ ! -f "$PROGRAM_SO" ] || [ -n "${REBUILD_PROGRAM:-}" ]; then
-  (cd "$ROOT/services/programs" && cargo build-sbf --tools-version v1.53 -- -p syndicate-program)
+  (cd "$ROOT/services/programs" && cargo build-sbf --tools-version v1.53 --arch v3 -- -p syndicate-program)
 fi
 [ -f "$PROGRAM_SO" ] || die "program build produced no $PROGRAM_SO"
 ok "$PROGRAM_ID ← $(basename "$PROGRAM_SO")"
